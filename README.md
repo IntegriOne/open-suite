@@ -114,15 +114,17 @@ initialization handshake can continue to connect.
 - `generate_collaborator_payload` makes a payload URL from an already running
   Collaborator session. Optional custom data is added to its DNS label, which
   limits it to 29 letters, digits, or internal hyphens.
-- `get_collaborator_interactions` returns callback metadata and raw messages,
-  optionally filtered by the generated `payloadId` and paginated with `count`.
+- `get_collaborator_interactions` polls the running Collaborator session and
+  returns callback metadata and raw messages, optionally filtered by the
+  generated `payloadId` and paginated with `count`.
 - `output_project_options` and `output_user_options` read selected storage,
   scope rules, editor and release-channel settings. Project scope output
   includes enabled state, include/exclude rules, URL prefixes, and regex fields.
 - `set_project_options` saves allowlisted body-retention, storage and memory
   caps, out-of-scope logging, or the scope editor display mode. `set_user_options`
   saves an installed message editor font family
-  and size, or selects the Stable/Early Adopter release channel.
+  and size, or selects the Stable/Early Adopter release channel. Both also
+  accept Burp-style JSON input for these supported Open Suite settings.
 - `set_task_execution_engine_state` pauses or resumes project tasks after the
   in-app confirmation.
 - `set_proxy_intercept_state` enables or disables HTTP and WebSocket

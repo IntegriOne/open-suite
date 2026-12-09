@@ -294,6 +294,8 @@ public final class McpServerTest {
             var interactionsField = opensuite.oast.Collaborator.class.getDeclaredField("interactions");
             interactionsField.setAccessible(true);
             cacheInteraction(interactionsField, collaborator, cachedInteraction);
+            // Keep the session object for payload correlation, but avoid reaching the real public OAST server.
+            registeredField.setBoolean(fakeInteractsh, false);
             var filteredCallbacks = call(client, server, "get_collaborator_interactions",
                     "{\"payloadId\":" + quoteJson(payloadId) + ",\"count\":1}").get("structuredContent");
             check(payloadHost.endsWith(".collab.fixture.test")
@@ -342,6 +344,9 @@ public final class McpServerTest {
             check(outboundResult.get("status").asInt() == 201
                     && outboundResult.get("response").get("body").get("text").asString().contains("fixture response"),
                     "confirmed HTTP/1 request sends and returns its raw response: " + outboundResult.raw());
+            check(call(client, server, "send_http2_request", "{\"pseudoHeaders\":{\":method\":\"GET\",\":path\":\"/\",\":authority\":\"elsewhere.test\"},\"headers\":{},\"requestBody\":\"\",\"targetHostname\":\"127.0.0.1\",\"targetPort\":"
+                    + outboundFixture.getAddress().getPort() + ",\"usesHttps\":false}").get("isError").asBoolean(),
+                    "HTTP/2 request rejects an authority that does not match its target");
             check(!call(client, server, "set_task_execution_engine_state", "{\"running\":false}")
                     .get("structuredContent").get("running").asBoolean() && taskPaused.get(),
                     "confirmed task state change pauses running work");
@@ -359,6 +364,9 @@ public final class McpServerTest {
                         .get("structuredContent").get("project_options").get("advancedScopeEditor").asBoolean()
                         && context.scope().include().size() == 1 && context.scope().exclude().size() == 1,
                         "project display mode preserves scope rules");
+                check(!call(client, server, "set_project_options", "{\"json\":\"{\\\"user_options\\\":{\\\"logOutOfScope\\\":false}}\"}")
+                        .get("structuredContent").get("project_options").get("logOutOfScope").asBoolean(),
+                        "allowlisted project settings accept Burp-style JSON input");
                 var savedProjectOptions = call(client, server, "set_project_options",
                         "{\"keepAuditBodies\":true,\"bodyCapBytes\":16384,\"auditMemoryBytes\":2097152,"
                                 + "\"webSocketMemoryBytes\":3145728,\"logOutOfScope\":false}")
@@ -377,6 +385,10 @@ public final class McpServerTest {
                 check("Monospaced 16pt".equals(call(client, server, "set_user_options",
                         "{\"editorFontFamily\":\"Monospaced\",\"editorFontSize\":16}")
                         .get("structuredContent").get("user_options").get("editorFont").asString()), "set editor font");
+                check("Stable".equals(call(client, server, "set_user_options",
+                        "{\"json\":\"{\\\"project_options\\\":{\\\"releaseChannel\\\":\\\"Stable\\\"}}\"}")
+                        .get("structuredContent").get("user_options").get("releaseChannel").asString()),
+                        "allowlisted user settings accept Burp-style JSON input");
                 var updatedChannel = call(client, server, "set_user_options", "{\"releaseChannel\":\"Early Adopter\"}")
                         .get("structuredContent").get("user_options");
                 check("Early Adopter".equals(updatedChannel.get("releaseChannel").asString())

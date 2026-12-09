@@ -32,14 +32,14 @@ public final class McpServer implements AutoCloseable {
               "bodyCapBytes":{"type":"integer","minimum":0,"maximum":1073741824,"multipleOf":1024},
               "auditMemoryBytes":{"type":"integer","minimum":1048576,"maximum":1073741824,"multipleOf":1048576},
               "webSocketMemoryBytes":{"type":"integer","minimum":1048576,"maximum":1073741824,"multipleOf":1048576},
-              "logOutOfScope":{"type":"boolean"}},"minProperties":1,"additionalProperties":false}
+              "logOutOfScope":{"type":"boolean"},"json":{"type":"string"}},"minProperties":1,"additionalProperties":false}
             """;
     private static final String USER_OPTIONS_SCHEMA = """
             {"type":"object","properties":{
               "editorFontFamily":{"type":"string","minLength":1},
               "editorFontSize":{"type":"integer","minimum":6,"maximum":40},
-              "releaseChannel":{"type":"string","enum":["Stable","Early Adopter"]}},
-             "anyOf":[{"required":["editorFontFamily","editorFontSize"]},{"required":["releaseChannel"]}],
+              "releaseChannel":{"type":"string","enum":["Stable","Early Adopter"]},"json":{"type":"string"}},
+             "anyOf":[{"required":["json"]},{"required":["editorFontFamily","editorFontSize"]},{"required":["releaseChannel"]}],
              "dependentRequired":{"editorFontFamily":["editorFontSize"],"editorFontSize":["editorFontFamily"]},
              "additionalProperties":false}
             """;
@@ -156,7 +156,7 @@ public final class McpServer implements AutoCloseable {
             new Tool("get_scanner_issues", "List recorded scanner findings. Use nextOffset to continue.", PAGE_SCHEMA, true),
             new Tool("get_scanner_issue", "Read the description and remediation of a recorded finding by list index.", FRAME_SCHEMA, true),
             new Tool("generate_collaborator_payload", "Generate a Collaborator payload host and ID from the running session.", COLLABORATOR_PAYLOAD_SCHEMA, true),
-            new Tool("get_collaborator_interactions", "Read recorded Collaborator callbacks, optionally filtered by payloadId.", COLLABORATOR_INTERACTIONS_SCHEMA, true),
+            new Tool("get_collaborator_interactions", "Poll for and read Collaborator callbacks, optionally filtered by payloadId.", COLLABORATOR_INTERACTIONS_SCHEMA, true),
             new Tool("output_project_options", "Read project storage and scope options.", EMPTY_SCHEMA, true),
             new Tool("output_user_options", "Read editor font and release channel preferences.", EMPTY_SCHEMA, true),
             new Tool("set_project_options", "Save allowlisted project storage, logging, and scope-editor options.", PROJECT_OPTIONS_SCHEMA, false),
@@ -458,6 +458,7 @@ public final class McpServer implements AutoCloseable {
     }
 
     private String setProjectOptions(JsonValue arguments) {
+        arguments = unwrapOptionsJson(arguments, "user_options");
         if (arguments == null || arguments.keys().isEmpty()) throw new IllegalArgumentException();
         Set<String> keys = arguments.keys();
         Set<String> allowed = Set.of("advancedScopeEditor", "keepAuditBodies", "bodyCapBytes",
@@ -499,6 +500,7 @@ public final class McpServer implements AutoCloseable {
     }
 
     private String setUserOptions(JsonValue arguments) {
+        arguments = unwrapOptionsJson(arguments, "project_options");
         if (arguments == null) throw new IllegalArgumentException();
         Set<String> keys = arguments.keys();
         Set<String> allowed = Set.of("editorFontFamily", "editorFontSize", "releaseChannel");
@@ -525,6 +527,20 @@ public final class McpServer implements AutoCloseable {
         if (font != null) context.settings().set("editor.font", font);
         if (channel != null) context.settings().set("updates.channel", channel);
         return userOptions(null);
+    }
+
+    private static JsonValue unwrapOptionsJson(JsonValue arguments, String wrapper) {
+        if (arguments == null || !arguments.keys().contains("json")) return arguments;
+        if (!arguments.keys().equals(Set.of("json")) || string(arguments.get("json")) == null)
+            throw new IllegalArgumentException();
+        JsonValue parsed = JsonValue.parse(arguments.get("json").asString());
+        if (parsed == null || !parsed.isObject()) throw new IllegalArgumentException();
+        JsonValue nested = parsed.get(wrapper);
+        if (nested != null) {
+            if (parsed.keys().size() != 1 || !nested.isObject()) throw new IllegalArgumentException();
+            return nested;
+        }
+        return parsed;
     }
 
     private String activeEditorContents(JsonValue arguments) {
@@ -773,6 +789,8 @@ public final class McpServer implements AutoCloseable {
         int offset = integer(arguments, "offset", 0);
         int limit = integer(arguments, count ? "count" : "limit", 50);
         if (offset < 0 || limit < 1 || limit > 200) throw new IllegalArgumentException();
+        String pollError = context.collaborator().pollNowAndWait();
+        if (pollError != null) return toolError("Collaborator polling failed: " + pollError);
         String correlation = context.collaborator().correlationId();
         List<opensuite.oast.Interaction> interactions = context.collaborator().interactions();
         if (payloadId != null) {
@@ -908,8 +926,9 @@ public final class McpServer implements AutoCloseable {
         var service = requestService(arguments);
         String method = pseudoString(pseudo, ":method", "method");
         String path = pseudoString(pseudo, ":path", "path");
-        if (method == null || path == null || method.isBlank() || path.isBlank()
-                || path.contains("\r") || path.contains("\n") || method.contains(" ")) throw new IllegalArgumentException();
+        if (method == null || path == null || !method.matches("[!#$%&'*+.^_`|~0-9A-Za-z-]+")
+                || !(path.startsWith("/") || path.equals("*")) || path.indexOf('#') >= 0
+                || path.chars().anyMatch(c -> c <= 32 || c == 127)) throw new IllegalArgumentException();
         String authority = pseudoString(pseudo, ":authority", "authority");
         String expectedAuthority = service.host() + (service.defaultPort() ? "" : ":" + service.port());
         if (authority != null && !authority.equalsIgnoreCase(expectedAuthority))
@@ -920,7 +939,7 @@ public final class McpServer implements AutoCloseable {
         StringBuilder raw = new StringBuilder(method).append(' ').append(path).append(" HTTP/1.1\r\n");
         for (String key : headers.keys()) {
             String value = string(headers.get(key));
-            if (value == null || key.isBlank() || key.contains(":") || key.contains("\r") || key.contains("\n")
+            if (value == null || !key.matches("[!#$%&'*+.^_`|~0-9A-Za-z-]+")
                     || value.contains("\r") || value.contains("\n")) throw new IllegalArgumentException();
             raw.append(key).append(": ").append(value).append("\r\n");
         }

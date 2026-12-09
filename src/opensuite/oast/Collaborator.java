@@ -55,6 +55,7 @@ public final class Collaborator {
     private final Settings settings;
     private final List<Interaction> interactions = new CopyOnWriteArrayList<>();
     private final List<Listener> listeners = new CopyOnWriteArrayList<>();
+    private final Object pollRequestLock = new Object();
 
     private volatile Interactsh client;
     private volatile Thread poller;
@@ -168,6 +169,32 @@ public final class Collaborator {
 
     public void clear() { interactions.clear(); }
 
+    /** Poll synchronously so MCP callers can return callbacks received since the last interval. */
+    public String pollNowAndWait() {
+        Interactsh c = client;
+        if (!isRunning() || c == null) return null;
+        try {
+            pollOnce(c);
+            return null;
+        } catch (Exception e) {
+            String message = e.getMessage();
+            message = message == null ? e.toString() : message;
+            setStatus("poll error: " + message);
+            return message;
+        }
+    }
+
+    private void pollOnce(Interactsh c) throws Exception {
+        synchronized (pollRequestLock) {
+            if (c != client || !running) return;
+            List<Interaction> fresh = c.poll();
+            if (!fresh.isEmpty()) {
+                interactions.addAll(fresh);
+                for (Listener l : listeners) l.interactionsAdded(fresh);
+            }
+        }
+    }
+
     private void pollLoop() {
         // A restart replaces the poller, so a stale thread must not keep going
         // just because running was set to true again by the new start().
@@ -176,11 +203,7 @@ public final class Collaborator {
             try {
                 Interactsh c = client;
                 if (c == null) break;
-                List<Interaction> fresh = c.poll();
-                if (!fresh.isEmpty()) {
-                    interactions.addAll(fresh);
-                    for (Listener l : listeners) l.interactionsAdded(fresh);
-                }
+                pollOnce(c);
             } catch (Exception e) {
                 // stop() interrupts a poll in flight; the HTTP client reports that as
                 // an exception, which is not a network error.
