@@ -93,7 +93,9 @@ Copy the access token from the tab.
 The tab shows the tools exposed to the client, whether each is read-only or
 changes local state, and the name and time of the latest tool call.
 The server asks for confirmation before a tool changes local preferences,
-replaces the active editor contents, or opens a Repeater draft. Read-only tools do not prompt.
+replaces the active editor contents, opens a Repeater or Intruder tab, changes
+proxy interception or task execution, or sends an HTTP request. Read-only tools
+do not prompt.
 
 The server supports MCP revision [2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28)
 over Streamable HTTP and stdio. Clients using the older Streamable HTTP
