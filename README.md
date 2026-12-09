@@ -137,6 +137,11 @@ initialization handshake can continue to connect.
 - `create_repeater_tab_http2` converts HTTP/2 pseudo-headers and regular headers
   into a Repeater request draft and sets the tab to HTTP/2 mode. The request is
   still unsent until the user presses Send.
+- `send_to_intruder` opens an Intruder attack tab with a supplied HTTP/1.1
+  request for the user to configure and start.
+- `send_http1_request` and `send_http2_request` send a supplied request and
+  return the response. Both use Open Suite's configured network routing and
+  request scope gate, and ask for in-app confirmation before sending.
 - `url_encode`, `url_decode`, `base64_encode`, `base64_decode` and
   `generate_random_string` provide local text utilities.
 

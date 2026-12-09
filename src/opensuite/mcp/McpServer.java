@@ -91,6 +91,17 @@ public final class McpServer implements AutoCloseable {
              "required":["pseudoHeaders","headers","requestBody","targetHostname","targetPort","usesHttps"],
              "additionalProperties":false}
             """;
+    private static final String SEND_HTTP1_SCHEMA = """
+            {"type":"object","properties":{"content":{"type":"string"},
+             "targetHostname":{"type":"string","minLength":1},"targetPort":{"type":"integer","minimum":1,"maximum":65535},
+             "usesHttps":{"type":"boolean"}},"required":["content","targetHostname","targetPort","usesHttps"],"additionalProperties":false}
+            """;
+    private static final String SEND_HTTP2_SCHEMA = """
+            {"type":"object","properties":{"pseudoHeaders":{"type":"object","additionalProperties":{"type":"string"}},
+             "headers":{"type":"object","additionalProperties":{"type":"string"}},"requestBody":{"type":"string"},
+             "targetHostname":{"type":"string","minLength":1},"targetPort":{"type":"integer","minimum":1,"maximum":65535},
+             "usesHttps":{"type":"boolean"}},"required":["pseudoHeaders","headers","requestBody","targetHostname","targetPort","usesHttps"],"additionalProperties":false}
+            """;
     private static final String COLLABORATOR_PAYLOAD_SCHEMA = """
             {"type":"object","properties":{"customData":{"type":"string","maxLength":29,
              "pattern":"^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$"}},"additionalProperties":false}
@@ -161,7 +172,10 @@ public final class McpServer implements AutoCloseable {
             new Tool("generate_random_string", "Generate random text from the supplied characters.", RANDOM_SCHEMA, true),
             new Tool("create_repeater", "Open an existing HTTP history entry as an unsent Repeater draft.", ID_SCHEMA, false),
             new Tool("create_repeater_tab", "Open the supplied HTTP/1.1 request as an unsent Repeater draft.", REPEATER_TAB_SCHEMA, false),
-            new Tool("create_repeater_tab_http2", "Open the supplied HTTP/2 request as an unsent HTTP/2 Repeater draft.", REPEATER_HTTP2_SCHEMA, false));
+            new Tool("create_repeater_tab_http2", "Open the supplied HTTP/2 request as an unsent HTTP/2 Repeater draft.", REPEATER_HTTP2_SCHEMA, false),
+            new Tool("send_to_intruder", "Open an Intruder attack tab with the supplied HTTP/1.1 request.", REPEATER_TAB_SCHEMA, false),
+            new Tool("send_http1_request", "Send an HTTP/1.1 request and return its response.", SEND_HTTP1_SCHEMA, false),
+            new Tool("send_http2_request", "Send an HTTP/2 request and return its response.", SEND_HTTP2_SCHEMA, false));
     private static final String TOOL_LIST = String.join(",", TOOLS.stream().map(Tool::definition).toList());
 
     private final HttpServer server;
@@ -389,6 +403,9 @@ public final class McpServer implements AutoCloseable {
                 case "create_repeater" -> createRepeater(arguments);
                 case "create_repeater_tab" -> createRepeaterTab(arguments);
                 case "create_repeater_tab_http2" -> createRepeaterHttp2Tab(arguments);
+                case "send_to_intruder" -> sendToIntruder(arguments);
+                case "send_http1_request" -> sendHttp1Request(arguments);
+                case "send_http2_request" -> sendHttp2Request(arguments);
                 default -> toolError("Unknown tool.");
             };
         } catch (IllegalArgumentException e) {
@@ -864,6 +881,85 @@ public final class McpServer implements AutoCloseable {
     }
 
     private String createRepeaterTab(JsonValue arguments) {
+        return createHttpTab(arguments, "repeater");
+    }
+
+    private String sendToIntruder(JsonValue arguments) {
+        return createHttpTab(arguments, "intruder");
+    }
+
+    private String sendHttp1Request(JsonValue arguments) {
+        if (arguments == null || !arguments.keys().equals(Set.of("content", "targetHostname", "targetPort", "usesHttps")))
+            throw new IllegalArgumentException();
+        String content = string(arguments.get("content"));
+        if (content == null) throw new IllegalArgumentException();
+        var service = requestService(arguments);
+        var request = new opensuite.core.HttpMessage(content.getBytes(StandardCharsets.UTF_8));
+        return sendRequest(service, request, opensuite.core.HttpMode.HTTP_1);
+    }
+
+    private String sendHttp2Request(JsonValue arguments) {
+        Set<String> required = Set.of("pseudoHeaders", "headers", "requestBody", "targetHostname", "targetPort", "usesHttps");
+        if (arguments == null || !arguments.keys().equals(required)) throw new IllegalArgumentException();
+        JsonValue pseudo = arguments.get("pseudoHeaders"), headers = arguments.get("headers");
+        String body = string(arguments.get("requestBody"));
+        if (pseudo == null || !pseudo.isObject() || headers == null || !headers.isObject() || body == null)
+            throw new IllegalArgumentException();
+        var service = requestService(arguments);
+        String method = pseudoString(pseudo, ":method", "method");
+        String path = pseudoString(pseudo, ":path", "path");
+        if (method == null || path == null || method.isBlank() || path.isBlank()
+                || path.contains("\r") || path.contains("\n") || method.contains(" ")) throw new IllegalArgumentException();
+        String authority = pseudoString(pseudo, ":authority", "authority");
+        String expectedAuthority = service.host() + (service.defaultPort() ? "" : ":" + service.port());
+        if (authority != null && !authority.equalsIgnoreCase(expectedAuthority))
+            throw new IllegalArgumentException("HTTP/2 authority must match the target.");
+        String scheme = pseudoString(pseudo, ":scheme", "scheme");
+        if (scheme != null && !scheme.equalsIgnoreCase(service.protocol()))
+            throw new IllegalArgumentException("HTTP/2 scheme must match the target TLS setting.");
+        StringBuilder raw = new StringBuilder(method).append(' ').append(path).append(" HTTP/1.1\r\n");
+        for (String key : headers.keys()) {
+            String value = string(headers.get(key));
+            if (value == null || key.isBlank() || key.contains(":") || key.contains("\r") || key.contains("\n")
+                    || value.contains("\r") || value.contains("\n")) throw new IllegalArgumentException();
+            raw.append(key).append(": ").append(value).append("\r\n");
+        }
+        raw.append("\r\n").append(body);
+        return sendRequest(service, new opensuite.core.HttpMessage(raw.toString().getBytes(StandardCharsets.UTF_8)),
+                opensuite.core.HttpMode.HTTP_2);
+    }
+
+    private static String pseudoString(JsonValue values, String colonName, String plainName) {
+        String value = string(values.get(colonName));
+        if (value == null) value = string(values.get(plainName));
+        return value;
+    }
+
+    private static opensuite.core.HttpService requestService(JsonValue arguments) {
+        String host = string(arguments.get("targetHostname"));
+        JsonValue port = arguments.get("targetPort"), secure = arguments.get("usesHttps");
+        if (host == null || host.isBlank() || host.contains("/") || host.contains("\\") || host.contains(" ")
+                || host.contains("\r") || host.contains("\n") || port == null || !port.isNumber()
+                || secure == null || !secure.isBoolean()) throw new IllegalArgumentException();
+        int portNumber = Integer.parseInt(port.raw());
+        if (portNumber < 1 || portNumber > 65535) throw new IllegalArgumentException();
+        return new opensuite.core.HttpService(host, portNumber, secure.asBoolean());
+    }
+
+    private String sendRequest(opensuite.core.HttpService service, opensuite.core.HttpMessage request,
+                               opensuite.core.HttpMode mode) {
+        var options = new opensuite.core.HttpClient.Options();
+        options.mode = mode;
+        options.unpackGzip = true;
+        options.sessionTool = "mcp";
+        var result = new opensuite.core.HttpClient().send(service, request, options);
+        if (!result.ok()) return toolError("HTTP request failed: " + result.error);
+        return toolResult("{" + exchangeFields(request, result.response) + ",\"status\":"
+                + result.response.statusCode() + ",\"httpVersion\":" + quote(result.response.startLine().split(" ", 2)[0])
+                + ",\"durationMs\":" + result.millis + ",\"note\":" + quote(result.note) + "}");
+    }
+
+    private String createHttpTab(JsonValue arguments, String tool) {
         if (arguments == null || !arguments.keys().containsAll(Set.of("content", "targetHostname", "targetPort", "usesHttps"))
                 || arguments.keys().stream().anyMatch(key -> !Set.of("content", "targetHostname", "targetPort", "usesHttps", "tabName").contains(key))) {
             throw new IllegalArgumentException();
@@ -884,7 +980,7 @@ public final class McpServer implements AutoCloseable {
         }
         var service = new opensuite.core.HttpService(host, port, secure);
         var request = new opensuite.core.HttpMessage(content.getBytes(StandardCharsets.UTF_8));
-        context.sendTo("repeater", service, request, null, caption);
+        context.sendTo(tool, service, request, null, caption);
         return toolResult("{\"status\":\"queued\",\"target\":" + quote(service.url()) + "}");
     }
 

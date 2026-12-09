@@ -12,6 +12,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import com.sun.net.httpserver.HttpServer;
 
 public final class McpServerTest {
     private McpServerTest() {}
@@ -48,6 +49,8 @@ public final class McpServerTest {
         var draftService = new java.util.concurrent.atomic.AtomicReference<HttpService>();
         var draftCaption = new java.util.concurrent.atomic.AtomicReference<String>();
         var draftMode = new java.util.concurrent.atomic.AtomicReference<opensuite.core.HttpMode>();
+        var intruderRequest = new java.util.concurrent.atomic.AtomicReference<HttpMessage>();
+        var intruderService = new java.util.concurrent.atomic.AtomicReference<HttpService>();
         var lastToolCall = new java.util.concurrent.atomic.AtomicReference<String>();
         var lastToolAllowed = new java.util.concurrent.atomic.AtomicReference<Boolean>();
         var taskPaused = new java.util.concurrent.atomic.AtomicBoolean();
@@ -70,6 +73,22 @@ public final class McpServerTest {
                 capture(service, message, caption, mode);
             }
         });
+        context.registerSink("intruder", (service, message, response, caption) -> {
+            intruderService.set(service);
+            intruderRequest.set(message);
+        });
+        HttpServer outboundFixture;
+        try {
+            outboundFixture = HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+            outboundFixture.createContext("/", exchange -> {
+                byte[] body = "fixture response".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "text/plain");
+                exchange.sendResponseHeaders(201, body.length);
+                exchange.getResponseBody().write(body);
+                exchange.close();
+            });
+            outboundFixture.start();
+        } catch (Exception e) { throw new AssertionError("outbound HTTP fixture", e); }
         try (var server = new McpServer(context, 0); var client = HttpClient.newHttpClient()) {
             server.setToolCallListener((name, allowed) -> {
                 lastToolCall.set(name);
@@ -91,14 +110,17 @@ public final class McpServerTest {
                     "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"))).statusCode() == 202,
                     "initialization notification");
             check(post(client, server, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}")
-                    .get("result").get("tools").asArray().size() == 31, "tool discovery");
-            check(McpServer.toolSummaries().size() == 31
+                    .get("result").get("tools").asArray().size() == 34, "tool discovery");
+            check(McpServer.toolSummaries().size() == 34
                     && McpServer.toolSummaries().stream().anyMatch(s -> s.equals("create_repeater — changes local state"))
                     && McpServer.toolSummaries().stream().anyMatch(s -> s.equals("create_repeater_tab — changes local state"))
                     && McpServer.toolSummaries().stream().anyMatch(s -> s.equals("create_repeater_tab_http2 — changes local state"))
                     && McpServer.toolSummaries().stream().anyMatch(s -> s.equals("set_active_editor_contents — changes local state"))
                     && McpServer.toolSummaries().stream().anyMatch(s -> s.equals("set_task_execution_engine_state — changes local state"))
-                    && McpServer.toolSummaries().stream().anyMatch(s -> s.equals("set_proxy_intercept_state — changes local state")),
+                    && McpServer.toolSummaries().stream().anyMatch(s -> s.equals("set_proxy_intercept_state — changes local state"))
+                    && McpServer.toolSummaries().stream().anyMatch(s -> s.equals("send_to_intruder — changes local state"))
+                    && McpServer.toolSummaries().stream().anyMatch(s -> s.equals("send_http1_request — changes local state"))
+                    && McpServer.toolSummaries().stream().anyMatch(s -> s.equals("send_http2_request — changes local state")),
                     "UI tool inventory labels local changes");
             JsonValue page = call(client, server, "get_http_traffics", "{\"limit\":1}").get("structuredContent");
             check("get_http_traffics".equals(lastToolCall.get()) && Boolean.TRUE.equals(lastToolAllowed.get()),
@@ -307,11 +329,19 @@ public final class McpServerTest {
             check(call(client, server, "set_proxy_intercept_state", "{\"intercepting\":true}").get("isError").asBoolean()
                     && !proxyIntercepting.get() && Boolean.FALSE.equals(lastToolAllowed.get()),
                     "denied proxy interception change does not affect traffic handling");
+            check(call(client, server, "send_http1_request", "{\"content\":\"GET / HTTP/1.1\\r\\nHost: 127.0.0.1\\r\\n\\r\\n\",\"targetHostname\":\"127.0.0.1\",\"targetPort\":80,\"usesHttps\":false}")
+                    .get("isError").asBoolean() && Boolean.FALSE.equals(lastToolAllowed.get()),
+                    "denied active HTTP request is not sent");
             check(call(client, server, "create_repeater_tab_http2",
                     "{\"pseudoHeaders\":{\":method\":\"GET\",\":path\":\"/\"},\"headers\":{},\"requestBody\":\"\",\"targetHostname\":\"h2.fixture.test\",\"targetPort\":443,\"usesHttps\":true}")
                     .get("isError").asBoolean() && draft.get() == null && Boolean.FALSE.equals(lastToolAllowed.get()),
                     "denied HTTP/2 Repeater draft does not reach the local tool sink");
             server.setToolCallAuthorizer(tool -> true);
+            var outboundResult = call(client, server, "send_http1_request", "{\"content\":\"GET / HTTP/1.1\\r\\nHost: 127.0.0.1\\r\\n\\r\\n\",\"targetHostname\":\"127.0.0.1\",\"targetPort\":"
+                    + outboundFixture.getAddress().getPort() + ",\"usesHttps\":false}").get("structuredContent");
+            check(outboundResult.get("status").asInt() == 201
+                    && outboundResult.get("response").get("body").get("text").asString().contains("fixture response"),
+                    "confirmed HTTP/1 request sends and returns its raw response: " + outboundResult.raw());
             check(!call(client, server, "set_task_execution_engine_state", "{\"running\":false}")
                     .get("structuredContent").get("running").asBoolean() && taskPaused.get(),
                     "confirmed task state change pauses running work");
@@ -413,6 +443,13 @@ public final class McpServerTest {
                     && draftService.get().equals(new HttpService("draft.fixture.test", 8443, true))
                     && "MCP draft".equals(draftCaption.get()),
                     "custom HTTP request opens as an exact unsent Repeater draft beyond 5000 characters");
+            String intruderRequestText = "POST /attack HTTP/1.1\r\nHost: attack.fixture.test\r\nContent-Length: 6000\r\n\r\n" + "p".repeat(6000);
+            var intruderResult = call(client, server, "send_to_intruder", "{\"content\":" + quoteJson(intruderRequestText)
+                    + ",\"targetHostname\":\"attack.fixture.test\",\"targetPort\":8080,\"usesHttps\":false,\"tabName\":\"MCP attack\"}");
+            check("queued".equals(intruderResult.get("structuredContent").get("status").asString())
+                    && java.util.Arrays.equals(intruderRequestText.getBytes(java.nio.charset.StandardCharsets.UTF_8), intruderRequest.get().raw())
+                    && intruderService.get().equals(new HttpService("attack.fixture.test", 8080, false)),
+                    "custom HTTP request opens as an Intruder attack request beyond 5000 characters");
             String http2Body = "h".repeat(6000);
             String http2Args = "{\"pseudoHeaders\":{\":method\":\"POST\",\":path\":\"/h2\",\":scheme\":\"https\",\":authority\":\"h2.fixture.test:9443\"},"
                     + "\"headers\":{\"content-type\":\"text/plain\"},\"requestBody\":" + quoteJson(http2Body)
@@ -436,7 +473,7 @@ public final class McpServerTest {
                     "malformed request");
         } catch (Exception e) {
             throw new AssertionError("MCP HTTP integration", e);
-        }
+        } finally { outboundFixture.stop(0); }
     }
 
     private static void checkModern(HttpClient client, McpServer server) throws Exception {
