@@ -457,6 +457,17 @@ public class SuiteContext {
         return true;
     }
 
+    private volatile java.util.function.Consumer<Boolean> proxyInterceptState;
+    /** The proxy tool owns the switch and releases held messages when interception is turned off. */
+    public void setProxyInterceptState(java.util.function.Consumer<Boolean> setter) { this.proxyInterceptState = setter; }
+    /** Set HTTP and WebSocket interception; returns false before the proxy tool is available. */
+    public boolean setProxyIntercepting(boolean enabled) {
+        var setter = proxyInterceptState;
+        if (setter == null) return false;
+        setter.accept(enabled);
+        return true;
+    }
+
     private volatile java.util.function.Consumer<String> scanWindow;
     /** The scan owner says how the new scan window is opened on an address. */
     public void setScanWindow(java.util.function.Consumer<String> w) { this.scanWindow = w; }

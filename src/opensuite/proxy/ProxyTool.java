@@ -54,6 +54,7 @@ public class ProxyTool implements ToolModule {
         lastIncludeCount = ctx.scope().include().size();
         ctx.addScopeListener(this::scopeEdited);
         server.startAll();
+        ctx.setProxyInterceptState(this::setIntercepting);
         // Publish routing info for the browser crawler.
         try {
             for (ProxyListener l : server.listeners()) if (l.running) { ctx.setProxyPort(l.port); break; }
@@ -63,6 +64,31 @@ public class ProxyTool implements ToolModule {
     }
 
     @Override public void shutdown() { server.stopAll(); }
+
+    private void setIntercepting(boolean enabled) {
+        Runnable change = () -> {
+            if (interceptPanel != null) {
+                interceptPanel.setIntercepting(enabled);
+                return;
+            }
+            server.interceptingEnabled = enabled;
+            WebSocketConnection.intercepting = enabled;
+            ctx.settings().setBool(INTERCEPT_LAST, enabled);
+            if (!enabled) server.interceptQueue().releaseAll();
+        };
+        if (SwingUtilities.isEventDispatchThread()) {
+            change.run();
+            return;
+        }
+        try {
+            SwingUtilities.invokeAndWait(change);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Interrupted while changing proxy interception state.", e);
+        } catch (java.lang.reflect.InvocationTargetException e) {
+            throw new IllegalStateException("Could not change proxy interception state.", e.getCause());
+        }
+    }
 
     private volatile int lastIncludeCount;
 
@@ -630,6 +656,10 @@ public class ProxyTool implements ToolModule {
             // starts or stops, unless an intercepted message is being shown.
             server.onListenersChanged(() -> { if (current == null) showIdle(); });
             showIdle();
+        }
+
+        void setIntercepting(boolean enabled) {
+            if (toggle.isSelected() != enabled) toggle.doClick();
         }
 
         private void showIdle() {

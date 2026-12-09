@@ -51,8 +51,10 @@ public final class McpServerTest {
         var lastToolCall = new java.util.concurrent.atomic.AtomicReference<String>();
         var lastToolAllowed = new java.util.concurrent.atomic.AtomicReference<Boolean>();
         var taskPaused = new java.util.concurrent.atomic.AtomicBoolean();
+        var proxyIntercepting = new java.util.concurrent.atomic.AtomicBoolean();
         context.setPauseAll(() -> taskPaused.set(true));
         context.setResumeAll(() -> taskPaused.set(false));
+        context.setProxyInterceptState(proxyIntercepting::set);
         context.registerSink("repeater", new SuiteContext.MessageSink() {
             private void capture(HttpService service, HttpMessage message, String caption, opensuite.core.HttpMode mode) {
                 draftService.set(service);
@@ -89,13 +91,14 @@ public final class McpServerTest {
                     "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"))).statusCode() == 202,
                     "initialization notification");
             check(post(client, server, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}")
-                    .get("result").get("tools").asArray().size() == 30, "tool discovery");
-            check(McpServer.toolSummaries().size() == 30
+                    .get("result").get("tools").asArray().size() == 31, "tool discovery");
+            check(McpServer.toolSummaries().size() == 31
                     && McpServer.toolSummaries().stream().anyMatch(s -> s.equals("create_repeater — changes local state"))
                     && McpServer.toolSummaries().stream().anyMatch(s -> s.equals("create_repeater_tab — changes local state"))
                     && McpServer.toolSummaries().stream().anyMatch(s -> s.equals("create_repeater_tab_http2 — changes local state"))
                     && McpServer.toolSummaries().stream().anyMatch(s -> s.equals("set_active_editor_contents — changes local state"))
-                    && McpServer.toolSummaries().stream().anyMatch(s -> s.equals("set_task_execution_engine_state — changes local state")),
+                    && McpServer.toolSummaries().stream().anyMatch(s -> s.equals("set_task_execution_engine_state — changes local state"))
+                    && McpServer.toolSummaries().stream().anyMatch(s -> s.equals("set_proxy_intercept_state — changes local state")),
                     "UI tool inventory labels local changes");
             JsonValue page = call(client, server, "get_http_traffics", "{\"limit\":1}").get("structuredContent");
             check("get_http_traffics".equals(lastToolCall.get()) && Boolean.TRUE.equals(lastToolAllowed.get()),
@@ -301,6 +304,9 @@ public final class McpServerTest {
             check(call(client, server, "set_task_execution_engine_state", "{\"running\":false}").get("isError").asBoolean()
                     && !taskPaused.get() && Boolean.FALSE.equals(lastToolAllowed.get()),
                     "denied task state change does not pause running work");
+            check(call(client, server, "set_proxy_intercept_state", "{\"intercepting\":true}").get("isError").asBoolean()
+                    && !proxyIntercepting.get() && Boolean.FALSE.equals(lastToolAllowed.get()),
+                    "denied proxy interception change does not affect traffic handling");
             check(call(client, server, "create_repeater_tab_http2",
                     "{\"pseudoHeaders\":{\":method\":\"GET\",\":path\":\"/\"},\"headers\":{},\"requestBody\":\"\",\"targetHostname\":\"h2.fixture.test\",\"targetPort\":443,\"usesHttps\":true}")
                     .get("isError").asBoolean() && draft.get() == null && Boolean.FALSE.equals(lastToolAllowed.get()),
@@ -312,6 +318,12 @@ public final class McpServerTest {
             check(call(client, server, "set_task_execution_engine_state", "{\"running\":true}")
                     .get("structuredContent").get("running").asBoolean() && !taskPaused.get(),
                     "confirmed task state change resumes paused work");
+            check(call(client, server, "set_proxy_intercept_state", "{\"intercepting\":true}")
+                    .get("structuredContent").get("intercepting").asBoolean() && proxyIntercepting.get(),
+                    "confirmed proxy interception state is enabled");
+            check(!call(client, server, "set_proxy_intercept_state", "{\"intercepting\":false}")
+                    .get("structuredContent").get("intercepting").asBoolean() && !proxyIntercepting.get(),
+                    "confirmed proxy interception state is disabled");
             try {
                 check(call(client, server, "set_project_options", "{\"advancedScopeEditor\":true}")
                         .get("structuredContent").get("project_options").get("advancedScopeEditor").asBoolean()

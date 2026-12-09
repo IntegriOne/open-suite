@@ -105,6 +105,10 @@ public final class McpServer implements AutoCloseable {
             {"type":"object","properties":{"running":{"type":"boolean"}},
              "required":["running"],"additionalProperties":false}
             """;
+    private static final String INTERCEPT_SCHEMA = """
+            {"type":"object","properties":{"intercepting":{"type":"boolean"}},
+             "required":["intercepting"],"additionalProperties":false}
+            """;
     private static final String TEXT_SCHEMA = """
             {"type":"object","properties":{"text":{"type":"string"},"content":{"type":"string"}},
              "oneOf":[{"required":["text"]},{"required":["content"]}],
@@ -147,6 +151,7 @@ public final class McpServer implements AutoCloseable {
             new Tool("set_project_options", "Save allowlisted project storage, logging, and scope-editor options.", PROJECT_OPTIONS_SCHEMA, false),
             new Tool("set_user_options", "Save the message editor font or release channel preference.", USER_OPTIONS_SCHEMA, false),
             new Tool("set_task_execution_engine_state", "Pause or resume all running Open Suite tasks.", TASK_STATE_SCHEMA, false),
+            new Tool("set_proxy_intercept_state", "Enable or disable HTTP and WebSocket interception in the proxy.", INTERCEPT_SCHEMA, false),
             new Tool("get_active_editor_contents", "Read the most recently focused HTTP message editor in the main window.", EMPTY_SCHEMA, true),
             new Tool("set_active_editor_contents", "Replace the contents of the focused editable HTTP message editor.", EDITOR_CONTENT_SCHEMA, false),
             new Tool("url_encode", "Form-URL encode UTF-8 text.", TEXT_SCHEMA, true),
@@ -373,6 +378,7 @@ public final class McpServer implements AutoCloseable {
                 case "set_project_options" -> setProjectOptions(arguments);
                 case "set_user_options" -> setUserOptions(arguments);
                 case "set_task_execution_engine_state" -> setTaskExecutionState(arguments);
+                case "set_proxy_intercept_state" -> setProxyInterceptState(arguments);
                 case "get_active_editor_contents" -> activeEditorContents(arguments);
                 case "set_active_editor_contents" -> setActiveEditorContents(arguments);
                 case "url_encode" -> textResult(java.net.URLEncoder.encode(textArgument(arguments), StandardCharsets.UTF_8));
@@ -562,6 +568,16 @@ public final class McpServer implements AutoCloseable {
         boolean changed = running ? context.resumeAllTasks() : context.pauseAllTasks();
         if (!changed) return toolError("The task dashboard is not available in this session.");
         return toolResult("{\"running\":" + running + "}");
+    }
+
+    private String setProxyInterceptState(JsonValue arguments) {
+        if (arguments == null || !arguments.keys().equals(Set.of("intercepting"))
+                || arguments.get("intercepting") == null || !arguments.get("intercepting").isBoolean()) {
+            throw new IllegalArgumentException();
+        }
+        boolean intercepting = arguments.get("intercepting").asBoolean();
+        if (!context.setProxyIntercepting(intercepting)) return toolError("The proxy tool is not available in this session.");
+        return toolResult("{\"intercepting\":" + intercepting + "}");
     }
 
     private opensuite.ui.MessageEditor focusedMessageEditor() {

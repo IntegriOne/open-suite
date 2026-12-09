@@ -123,6 +123,9 @@ initialization handshake can continue to connect.
   and size, or selects the Stable/Early Adopter release channel.
 - `set_task_execution_engine_state` pauses or resumes project tasks after the
   in-app confirmation.
+- `set_proxy_intercept_state` enables or disables HTTP and WebSocket
+  interception after the in-app confirmation. Turning it off releases queued
+  requests to their destinations.
 - `get_active_editor_contents` reads the most recently focused HTTP message
   editor in the main window. Focus the editor before calling the tool.
 - `set_active_editor_contents` replaces the complete contents of the focused
